@@ -1,0 +1,78 @@
+name: BranchMerge Deploy
+on:
+  workflow_dispatch:
+    inputs:
+      release_run_id:
+        description: Successful BranchMerge Release workflow run ID
+        required: true
+        type: string
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: branchmerge-production
+  cancel-in-progress: false
+jobs:
+  validate:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.manifest.outputs.version }}
+      commit: ${{ steps.manifest.outputs.commit }}
+      backend: ${{ steps.manifest.outputs.backend }}
+      web: ${{ steps.manifest.outputs.web }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify release run and manifest
+        id: manifest
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_RUN_ID: ${{ inputs.release_run_id }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          [[ "$RELEASE_RUN_ID" =~ ^[0-9]+$ ]]
+          gh api "repos/$REPOSITORY/actions/runs/$RELEASE_RUN_ID" > run.json
+          gh run download "$RELEASE_RUN_ID" --repo "$REPOSITORY" --name release-manifest --dir release-artifact
+          python3 deploy/validate_manifest.py release-artifact/release-manifest.json run.json "$REPOSITORY" "$RELEASE_RUN_ID" >> "$GITHUB_OUTPUT"
+  deploy:
+    needs: validate
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: production
+    permissions:
+      contents: read
+    steps:
+      - name: Deploy exact release digests using SSH
+        env:
+          DEPLOY_ENABLED: ${{ vars.PRODUCTION_DEPLOY_ENABLED }}
+          SSH_HOST: ${{ secrets.DEPLOY_SSH_HOST }}
+          SSH_USER: ${{ secrets.DEPLOY_SSH_USER }}
+          SSH_PORT: ${{ secrets.DEPLOY_SSH_PORT }}
+          SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          SSH_KNOWN_HOSTS: ${{ secrets.DEPLOY_SSH_KNOWN_HOSTS }}
+          BACKEND_IMAGE: ${{ needs.validate.outputs.backend }}
+          WEB_IMAGE: ${{ needs.validate.outputs.web }}
+          COMMIT: ${{ needs.validate.outputs.commit }}
+        run: |
+          set -euo pipefail
+          [[ "$DEPLOY_ENABLED" == true ]] || { echo "Set PRODUCTION_DEPLOY_ENABLED=true in the production environment after preparing the target."; exit 1; }
+          [[ "$SSH_HOST" =~ ^[a-zA-Z0-9][a-zA-Z0-9.-]*$ ]]
+          [[ "$SSH_USER" =~ ^[a-z_][a-z0-9_-]*$ ]]
+          SSH_PORT="${SSH_PORT:-22}"
+          [[ "$SSH_PORT" =~ ^[0-9]{1,5}$ ]] && ((10#$SSH_PORT>=1 && 10#$SSH_PORT<=65535))
+          [[ "$BACKEND_IMAGE" =~ ^ghcr\.io/[a-z0-9_.-]+/[a-z0-9_.-]+-backend@sha256:[a-f0-9]{64}$ ]]
+          [[ "$WEB_IMAGE" =~ ^ghcr\.io/[a-z0-9_.-]+/[a-z0-9_.-]+-web@sha256:[a-f0-9]{64}$ ]]
+          [[ "$COMMIT" =~ ^[a-f0-9]{40}$ ]]
+          [[ -n "$SSH_KEY" && -n "$SSH_KNOWN_HOSTS" ]]
+          umask 077
+          temp="$(mktemp -d)"
+          trap 'rm -rf "$temp"' EXIT
+          printf '%s\n' "$SSH_KEY" > "$temp/key"
+          printf '%s\n' "$SSH_KNOWN_HOSTS" > "$temp/known_hosts"
+          ssh -p "$SSH_PORT" -i "$temp/key" -o BatchMode=yes -o IdentitiesOnly=yes \
+              -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$temp/known_hosts" \
+              -o ConnectTimeout=20 "$SSH_USER@$SSH_HOST" \
+              "cd /opt/branchmerge && bash deploy/release.sh '$BACKEND_IMAGE' '$WEB_IMAGE' '$COMMIT'"

@@ -1,0 +1,45 @@
+groups:
+  - name: branchmerge
+    rules:
+      - alert: BranchMergeTargetDown
+        expr: up{job=~"branchmerge-api|branchmerge-worker"} == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "BranchMerge metric target unavailable"
+      - alert: BranchMergeApiErrors
+        expr: (sum(rate(branchmerge_http_requests_total{status="5xx"}[5m])) / clamp_min(sum(rate(branchmerge_http_requests_total[5m])), 0.001)) > 0.1 and sum(increase(branchmerge_http_requests_total[5m])) >= 10
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "More than 10% HTTP 5xx responses"
+      - alert: BranchMergeProviderErrors
+        expr: sum by (provider) (rate(branchmerge_provider_attempts_total{outcome=~"rate_limit|transient|access_denied|invalid|unknown"}[5m])) > 0.1
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Elevated upstream provider failures"
+      - alert: BranchMergeWorkerStale
+        expr: time() - branchmerge_worker_heartbeat_timestamp_seconds > 300
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Worker loop heartbeat older than five minutes"
+      - alert: BranchMergeQueueWaiting
+        expr: max(branchmerge_queue_oldest_queued_seconds and (time() - branchmerge_queue_snapshot_timestamp_seconds < 120)) > 120
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Queued work has waited more than two minutes"
+      - alert: BranchMergeQueueSnapshotStale
+        expr: (time() - branchmerge_queue_snapshot_timestamp_seconds > 300) or absent(branchmerge_queue_snapshot_timestamp_seconds)
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "No recent worker queue snapshot"

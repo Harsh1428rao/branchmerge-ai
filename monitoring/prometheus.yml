@@ -1,0 +1,12 @@
+global:
+  scrape_interval: 10s
+  evaluation_interval: 15s
+rule_files:
+  - /etc/prometheus/alerts.yml
+scrape_configs:
+  - job_name: branchmerge-api
+    static_configs:
+      - targets: ['api:9100']
+  - job_name: branchmerge-worker
+    static_configs:
+      - targets: ['worker:9100']

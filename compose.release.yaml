@@ -1,0 +1,64 @@
+# Registry-only production template. Uses the same dedicated branchmerge-prod project.
+name: branchmerge-prod
+x-backend: &backend
+  image: ${BACKEND_IMAGE:?Set backend image digest}
+  env_file: .env.production
+  environment:
+    APP_ENV: production
+    AUTH_ALLOWED_ORIGINS: https://${APP_DOMAIN:?Set APP_DOMAIN in .env.production}
+    AUTH_COOKIE_SECURE: "true"
+    ALLOW_REGISTRATION: "false"
+    DATABASE_URL: postgresql://postgres:${POSTGRES_PASSWORD:?Set a random hexadecimal POSTGRES_PASSWORD}@db/branchmerge
+    REDIS_URL: redis://redis:6379/0
+    METRICS_PORT: "9100"
+  restart: unless-stopped
+  stop_grace_period: 150s
+services:
+  db:
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}
+      POSTGRES_DB: branchmerge
+    healthcheck:
+      test: [CMD-SHELL, pg_isready -U postgres -d branchmerge]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+    volumes: [prod_data:/var/lib/postgresql/data]
+    restart: unless-stopped
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server","--save","","--appendonly","no","--maxmemory","64mb","--maxmemory-policy","allkeys-lru"]
+    restart: unless-stopped
+  api:
+    <<: *backend
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_started
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/ready', timeout=5)"]
+      interval: 10s
+      timeout: 8s
+      retries: 30
+  worker:
+    <<: *backend
+    command: [python, worker.py]
+    depends_on:
+      api:
+        condition: service_healthy
+  web:
+    image: ${WEB_IMAGE:?Set frontend image digest}
+    environment:
+      APP_DOMAIN: ${APP_DOMAIN:?Set APP_DOMAIN}
+    depends_on:
+      api:
+        condition: service_healthy
+    ports: ["80:80","443:443","443:443/udp"]
+    volumes: [caddy_data:/data,caddy_config:/config]
+    restart: unless-stopped
+volumes:
+  prod_data:
+  caddy_data:
+  caddy_config:

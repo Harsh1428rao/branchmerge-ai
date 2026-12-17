@@ -1,0 +1,47 @@
+x-backend: &backend
+  build: ./backend
+  env_file: .env
+  environment:
+    DATABASE_URL: postgresql://postgres:localdev@db/branchmerge
+    REDIS_URL: redis://redis:6379/0
+    METRICS_PORT: "9100"
+services:
+  db:
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_PASSWORD: localdev
+      POSTGRES_DB: branchmerge
+    healthcheck:
+      test: [CMD-SHELL, pg_isready -U postgres -d branchmerge]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+    volumes: [data:/var/lib/postgresql/data]
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--save", "", "--appendonly", "no", "--maxmemory", "64mb", "--maxmemory-policy", "allkeys-lru"]
+  api:
+    <<: *backend
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_started
+    ports: ['127.0.0.1:8000:8000']
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/ready', timeout=5)"]
+      interval: 5s
+      timeout: 8s
+      retries: 30
+  worker:
+    <<: *backend
+    command: [python, worker.py]
+    depends_on:
+      api:
+        condition: service_healthy
+    restart: unless-stopped
+  web:
+    build: ./frontend
+    ports: ['127.0.0.1:5173:5173']
+volumes:
+  data:

@@ -1,0 +1,67 @@
+name: BranchMerge CI
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+  workflow_dispatch:
+  workflow_call:
+permissions:
+  contents: read
+jobs:
+  frontend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm install --no-audit --no-fund
+        working-directory: frontend
+      - run: npm run build
+        working-directory: frontend
+  integration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        database: [fresh, legacy]
+    env:
+      COMPOSE_PROJECT_NAME: branchmerge-ci
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate release manifest and shell syntax
+        run: |
+          python3 -m unittest discover -s backend/tests -p test_release_manifest.py -v
+          bash -n deploy/release.sh
+      - name: Create disposable demo configuration
+        run: |
+          printf 'DEMO_MODE=true\nAI_PROVIDER=groq\nLOCAL_EMBEDDINGS=false\nALLOW_REGISTRATION=true\nJWT_SECRET=%s\n' "$(python3 -c 'import secrets; print(secrets.token_hex(32))')" > .env
+      - name: Start only database and cache
+        run: docker compose up -d --wait db redis
+      - name: Seed legacy v0.8 database
+        if: matrix.database == 'legacy'
+        run: |
+          docker compose exec -T db psql -v ON_ERROR_STOP=1 -U postgres -d branchmerge < backend/migrations/0001_baseline_v08.sql
+          docker compose exec -T db psql -v ON_ERROR_STOP=1 -U postgres -d branchmerge -c "INSERT INTO chats(title) VALUES ('CI legacy preservation marker');"
+      - name: Start application
+        run: docker compose up -d --build --wait api worker
+      - name: Unit and integration suites
+        run: |
+          docker compose exec -T api python -m unittest discover -s tests -v
+          for test in auth knowledge lifecycle scaling team ops security; do
+            docker compose exec -T api python "tests/${test}_smoke.py"
+          done
+          docker compose exec -T api python tests/load_probe.py --requests 50 --concurrency 5
+          docker compose exec -T api python tests/chat_load.py --requests 8 --concurrency 4
+      - name: Confirm old data survived migration
+        if: matrix.database == 'legacy'
+        run: |
+          test "$(docker compose exec -T db psql -U postgres -d branchmerge -tAc "SELECT count(*) FROM chats WHERE title='CI legacy preservation marker' AND workspace_id IS NULL")" = "1"
+          test "$(docker compose exec -T db psql -U postgres -d branchmerge -tAc 'SELECT count(*) FROM schema_migrations')" = "3"
+      - name: Logs on failure
+        if: failure()
+        run: docker compose logs --tail=100 api worker db
+      - name: Tear down disposable CI resources
+        if: always()
+        run: docker compose down -v

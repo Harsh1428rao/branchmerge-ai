@@ -1,0 +1,24 @@
+.env
+__pycache__/
+node_modules/
+
+.env.production
+.env.*.local
+*.dump
+frontend/dist/
+
+# Release and deployment secrets / backups
+.env.*
+!.env.example
+!.env.production.example
+.release.env
+.release.previous.env
+.release.pending.env
+backups/
+*.pem
+*.key
+.deploy.lock
+deploy/.image-prefix
+release-manifest.json
+release-artifact/
+run.json
