@@ -1,4 +1,4 @@
-"""API entry point, disabling raw access/exception logging."""
+"""API entry point, disabling raw access/exception logging and setup graceful shutdown timeout."""
 import os
 import uvicorn
 from observability import configure_logging
